@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 
@@ -96,22 +97,51 @@ function readState(file, maxBytes) {
   }
 }
 
-/**
- * Claude's inbound parity gate groups sessions by one question: does a human
- * still prompt the sender? Codex answers it with approval_policy. Its two host
- * review flags describe automated review instead - node_repl_auto_review_required
- * is a per-model catalog attribute (Codex Desktop derives it from
- * autoReview.requiredOnModels; the live gpt-6-astra task carried it with a
- * user reviewer and auto review disabled) and auto_review_enabled names a
- * Guardian reviewer - so they are required as evidence and reported, but
- * never move a sender between classes.
- * Downgrading them held every send from such a model behind an approval
- * dialog that Claude Desktop does not render.
+/** Claude groups auto/acceptEdits/dontAsk with non-bypassing sessions.
+ * A verified restricted profile can therefore attest prompting without claiming
+ * human review or unrestricted access. This is message admission, not delegation
+ * of permissions: each session must obey its own policy, including denied work.
+ * https://code.claude.com/docs/en/cross-session-messaging#control-inbound-messages
  */
+function restrictedProfile(context, metadata) {
+  const p = context.permission_profile;
+  const s = context.sandbox_policy;
+  if (!exactObject(p, ["type", "file_system", "network"]) || p.type !== "managed" || p.network !== "restricted" ||
+      !exactObject(p.file_system, ["type", "entries"]) || p.file_system.type !== "restricted" ||
+      !Array.isArray(p.file_system.entries) || !p.file_system.entries.length || p.file_system.entries.length > 1024) return false;
+  for (const entry of p.file_system.entries) {
+    if (!exactObject(entry, Object.hasOwn(entry ?? {}, "missing_path_behavior") ? ["path", "access", "missing_path_behavior"] : ["path", "access"]) ||
+        !["read", "write"].includes(entry.access) ||
+        (Object.hasOwn(entry, "missing_path_behavior") && entry.missing_path_behavior !== "skip")) return false;
+    const target = entry.path;
+    if (exactObject(target, ["type", "path"]) && target.type === "path") {
+      if (typeof target.path !== "string" || !path.isAbsolute(target.path) || target.path.includes("\0") ||
+          (entry.access === "write" && path.parse(target.path).root === path.resolve(target.path))) return false;
+    } else if (exactObject(target, ["type", "value"]) && target.type === "special" && exactObject(target.value, ["kind"])) {
+      if (!["root", "slash_tmp", "tmpdir"].includes(target.value.kind) || (target.value.kind === "root" && entry.access !== "read")) return false;
+    } else return false;
+  }
+  if (!exactObject(s, ["type", "writable_roots", "network_access", "exclude_tmpdir_env_var", "exclude_slash_tmp"]) ||
+      s.type !== "workspace-write" || s.network_access !== false ||
+      typeof s.exclude_tmpdir_env_var !== "boolean" || typeof s.exclude_slash_tmp !== "boolean" ||
+      !Array.isArray(s.writable_roots) || s.writable_roots.some(root => typeof root !== "string" || !path.isAbsolute(root) || root.includes("\0") || path.parse(root).root === path.resolve(root))) return false;
+  // Support only the observed request-review policy. Unknown reviewers, policies,
+  // schema extensions, and contradictory review evidence remain unsupported.
+  return context.approval_policy === "on-request" &&
+    ((context.approvals_reviewer === "user" && metadata.auto_review_enabled === false) ||
+     (context.approvals_reviewer === "auto_review" && metadata.auto_review_enabled === true));
+}
+
+export function senderPermissionsUnchanged(expected, active) {
+  return ["threadId", "turnId", "cwd", "mode", "approvalPolicy", "permissionFingerprint"].every(key => active[key] === expected[key]) &&
+    JSON.stringify(active.review) === JSON.stringify(expected.review);
+}
+
 function permissionClass(context, metadata) {
   for (const field of ["auto_review_enabled", "node_repl_auto_review_required"]) {
     if (!Object.hasOwn(metadata, field) || typeof metadata[field] !== "boolean") throw new Error(`The caller's ${field} review evidence is ${reviewFlag(metadata, field)}; the host must supply an explicit boolean`);
   }
+  if (restrictedProfile(context, metadata)) return "prompting";
   if (context.approvals_reviewer !== "user") throw new Error("The caller's effective approval reviewer is unverified");
   if (!exactObject(context.permission_profile, ["type"]) || context.permission_profile.type !== "disabled") throw new Error("The caller's permission profile is restricted or unsupported; no permission class was inferred");
   if (!exactObject(context.sandbox_policy, ["type"]) || context.sandbox_policy.type !== "danger-full-access") throw new Error("The caller's effective sandbox policy does not match its disabled permission profile");
@@ -140,7 +170,10 @@ export function readCodexSenderContext(meta, { env = process.env, maxRolloutByte
     const cwd = fs.realpathSync.native(context.cwd);
     if (!fs.statSync(cwd).isDirectory() || path.relative(fs.realpathSync.native(session.cwd), cwd)) throw new Error("The caller's workspace changed from its Desktop session identity");
     const mode = permissionClass(context, metadata);
-    return { status: "verified", ...identity, mode, cwd, source: file, approvalPolicy: context.approval_policy, reason: "Host-supplied calling task and active turn match the Desktop rollout's effective permission settings" };
+    return { status: "verified", ...identity, mode, cwd, source: file,
+      ...(context.permission_profile.type === "managed" ? {
+        permissionFingerprint: createHash("sha256").update(JSON.stringify({ profile: context.permission_profile, sandbox: context.sandbox_policy, reviewer: context.approvals_reviewer })).digest("hex"),
+      } : {}), approvalPolicy: context.approval_policy, reason: "Host-supplied calling task and active turn match the Desktop rollout's effective permission settings" };
   } catch (error) {
     return unavailable(error?.code ? `Caller evidence could not be read (${error.code}); no sender permission class was inferred` : error.message, identity);
   }

@@ -227,3 +227,81 @@ it("supports an explicit absolute Codex home and ignores unrelated conversation 
   assert.equal(f.read({ env: { CODEX_HOME: path.join(f.home, ".codex") } }).mode, "bypass");
   assert.equal(f.read({ env: { CODEX_HOME: "relative" } }).status, "unavailable");
 });
+
+function managedFixture() {
+  const f = fixture();
+  f.context.approval_policy = 'on-request';
+  f.context.approvals_reviewer = 'auto_review';
+  f.metadata.auto_review_enabled = true;
+  f.context.permission_profile = { type: 'managed', file_system: { type: 'restricted', entries: [
+    { path: { type: 'special', value: { kind: 'root' } }, access: 'read' },
+    { path: { type: 'path', path: f.home }, access: 'write' },
+    { path: { type: 'path', path: path.join(f.home, '.git') }, access: 'read', missing_path_behavior: 'skip' },
+    { path: { type: 'special', value: { kind: 'tmpdir' } }, access: 'write' },
+  ] }, network: 'restricted' };
+  f.context.sandbox_policy = { type: 'workspace-write', writable_roots: [f.home], network_access: false, exclude_tmpdir_env_var: false, exclude_slash_tmp: false };
+  f.write();
+  return f;
+}
+
+it('attests only non-bypassing admission for a verified managed automatic reviewer', () => {
+  const f = managedFixture();
+  assert.equal(f.read().status, 'verified');
+  assert.equal(f.read().mode, 'prompting');
+  assert.equal(f.read().review.autoReview, 'enabled');
+  assert.match(f.read().permissionFingerprint, /^[0-9a-f]{64}$/);
+  f.context.approvals_reviewer = 'user'; f.metadata.auto_review_enabled = false; f.write();
+  assert.equal(f.read().mode, 'prompting');
+});
+
+it('rejects unsupported managed shapes and contradictory approval evidence', () => {
+  const mutations = [
+    f => f.metadata.auto_review_enabled = false,
+    f => f.context.approvals_reviewer = 'guardian_subagent',
+    f => f.context.approval_policy = 'never',
+    f => f.context.permission_profile.extra = true,
+    f => f.context.permission_profile.network = 'enabled',
+    f => f.context.permission_profile.file_system.type = 'unrestricted',
+    f => f.context.permission_profile.file_system.entries[0].access = 'write',
+    f => f.context.permission_profile.file_system.entries[1].path.path = '/',
+    f => f.context.permission_profile.file_system.entries[1].path.path = 'relative',
+    f => f.context.permission_profile.file_system.entries[2].missing_path_behavior = 'create',
+    f => f.context.permission_profile.file_system.entries.push(null),
+    f => f.context.sandbox_policy.network_access = true,
+    f => f.context.sandbox_policy.type = 'danger-full-access',
+    f => f.context.sandbox_policy.writable_roots = ['/'],
+    f => f.context.sandbox_policy.extra = true,
+  ];
+  for (const mutate of mutations) {
+    const f = managedFixture(); mutate(f); f.write();
+    assert.equal(f.read().status, 'unavailable', mutate.toString());
+    assert.equal(f.read().mode, null);
+  }
+});
+
+it('rejects stale managed callers using the same active-turn verification', () => {
+  const f = managedFixture();
+  f.lifecycle.type = 'task_completed'; f.write();
+  assert.equal(f.read().status, 'unavailable');
+});
+
+it('detects permission changes even when both snapshots map to prompting', async () => {
+  const { senderPermissionsUnchanged } = await import('../src/codex-sender-context.mjs');
+  const f = managedFixture(); const original = f.read();
+  assert.equal(senderPermissionsUnchanged(original, f.read()), true);
+  f.context.permission_profile.file_system.entries[1].access = 'read'; f.write();
+  assert.equal(f.read().mode, 'prompting');
+  assert.equal(senderPermissionsUnchanged(original, f.read()), false);
+  f.context.approvals_reviewer = 'user'; f.metadata.auto_review_enabled = false; f.write();
+  assert.equal(senderPermissionsUnchanged(original, f.read()), false);
+});
+
+it('managed senders still respect recipient hold, refuse, and bypass parity', async () => {
+  const { assertRecipientClass } = await import('../src/recipient-preflight.mjs');
+  const sender = managedFixture().read();
+  for (const value of ['hold', 'refuse']) {
+    assert.throws(() => assertRecipientClass({ inbound: { value, source: 'test' } }, sender), /No message was sent/);
+  }
+  assert.throws(() => assertRecipientClass({ desktop: { permissionClass: 'bypass', permissionMode: 'bypassPermissions', title: 'test' } }, sender), /No message was sent/);
+  assert.doesNotThrow(() => assertRecipientClass({ desktop: { permissionClass: 'prompting', permissionMode: 'auto' } }, sender));
+});

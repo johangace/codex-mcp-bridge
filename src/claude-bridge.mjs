@@ -13,7 +13,7 @@ import { createRuntimeState } from "./runtime-state.mjs";
 import { readClaudeDesktopContext } from "./claude-desktop-context.mjs";
 import { readClaudeInboundPolicy } from "./claude-inbound-policy.mjs";
 import { assertRecipientClass, preflightFailure } from "./recipient-preflight.mjs";
-import { readCodexSenderContext } from "./codex-sender-context.mjs";
+import { readCodexSenderContext, senderPermissionsUnchanged } from "./codex-sender-context.mjs";
 import { ReplyForwarder } from "./reply-forwarder.mjs";
 import { assertRoutingReload, clientReloadReason, createReloadControl } from "./reload-control.mjs";
 import { readClaudeAccountContext } from "./desktop-account-context.mjs";
@@ -164,7 +164,8 @@ const server = new McpServer(
       "Read the Desktop task title and task ID as well as the exact project directory and sessionId before sending. " +
       "The host's current MCP turn metadata identifies the sender; unknown or stale permission context blocks sending. " +
       "Accounts and live session identities are rediscovered on every call. Use target auto with the exact expectedCwd to select the current account's only matching Desktop task; specify expectedTaskId when multiple tasks exist. " +
-      "The sender class follows the verified approval policy; automated review flags are reported but never change it. " +
+      "The sender class follows its verified effective permissions; a supported restricted profile is non-bypassing even with automatic review. " +
+      "Messages never authorize actions blocked by the sending task, change permission settings, or answer approval requests. Each task keeps its own restrictions. " +
       "A Desktop recipient whose settings refuse or hold inbound messages, or whose task metadata shows a different permission class without an explicit accept, is refused before sending, because Claude Desktop cannot show the approval dialog. " +
       "Never launch a CLI session or an external app-server as a substitute. A receipt confirms a reply, not visual verification in the app. " +
       "A held receipt does not prove that Desktop exposes an approval button; verify the UI before asking the user to approve.",
@@ -288,7 +289,7 @@ registerTool(
             const refreshed = withDesktopContext(current, readClaudeAccountContext());
             assertDesktopTask(refreshed, selectedTaskId);
             const active = assertSender(extra?._meta);
-            if (active.threadId !== sender.threadId || active.turnId !== sender.turnId || active.cwd !== sender.cwd || active.mode !== sender.mode || active.approvalPolicy !== sender.approvalPolicy || JSON.stringify(active.review) !== JSON.stringify(sender.review)) {
+            if (!senderPermissionsUnchanged(sender, active)) {
               throw preflightFailure("CODEX_SENDER_CONTEXT_CHANGED", "The sender's active turn or permissions changed while this message was queued.");
             }
             assertRecipientClass(refreshed, active);
