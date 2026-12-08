@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { recent } from "./compact.mjs";
 import { z } from "zod";
 
 import { CodexAppServerClient } from "./app-server-client.mjs";
@@ -278,6 +279,7 @@ const server = new McpServer(
   { name: "claude-bridge", version: VERSION },
   {
     instructions:
+      "Keep one owner per task. Send the goal, changes, evidence and specific ask. Reuse the verified conversation. Avoid transcript replay and repeated polling. " +
       "Talk to a live Claude Code session from Codex. list_claude_sessions finds the session, " +
       "send_to_claude_session sends to its peer transport and waits for a reply to confirm receipt. " +
       "This bridge registers itself as a peer, so Claude sees it in its own agent list and can " +
@@ -617,14 +619,15 @@ registerTool(
     description: "Read the recent conversation of a Claude Code session without sending anything into it.",
     inputSchema: {
       target: z.string().describe("Session name, pid or sessionId from list_claude_sessions"),
-      limit: z.number().int().min(1).max(100).optional().describe("How many recent messages (default 10)"),
+      full: z.boolean().optional().describe("Use the original recent-history window without compacting. Exact turns and responsePreferences retain their own behavior."),
+      limit: z.number().int().min(1).max(100).optional().describe("How many recent messages (default 2, or 10 with full=true)"),
     },
     annotations: {
       readOnlyHint: true,
       openWorldHint: true,
     },
   },
-  async ({ target, limit }) => {
+  async ({ target, limit, full }) => {
     try {
       const session = findClaudeSession(target, { desktopOnly });
       if (!session) return textResult(`No live Claude session matches "${target}".`, true);
@@ -640,9 +643,9 @@ registerTool(
         rootPolicy.recheck(transcriptRoot, "Claude transcript working directory");
         if (desktopOnly) assertClaudeSessionProcess(current);
       }
-      const { file, messages } = readTranscript(session.sessionId, session.cwd, limit ?? 10);
+      const { file, messages } = readTranscript(session.sessionId, session.cwd, limit ?? (full ? 10 : 2));
       if (!messages.length) return textResult(`No transcript entries found (looked at ${file}).`);
-      const body = messages.map((m) => `[${m.role}] ${m.text}`).join("\n\n");
+      const body = recent(messages, full);
       return textResult(`${session.name ?? session.pid} (${session.cwd})\n\n${body}`);
     } catch (err) {
       return failure(err);

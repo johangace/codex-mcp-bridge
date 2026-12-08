@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { recent, desktopRead } from "./compact.mjs";
 import { z } from "zod";
 import { DESKTOP_TOOL_BUDGET_MS, OBSERVATION_UNAVAILABLE_GUIDANCE } from "./thread-delivery.mjs";
 import { captureProjectScope, recheckProjectScope } from "./project-scope.mjs";
@@ -159,14 +160,15 @@ registerTool(
       responsePreferences: responsePreferencesSchema.optional().describe("Opt in to versioned filtered responses and cursor delivery; omitted preserves existing behavior. Inspect the returned envelope and follow nextCursor with the same tool and selector."),
       threadId: z.string().describe("Codex thread id"),
       turnId: z.string().optional().describe("Exact turn id to inspect authoritatively in Codex Desktop mode"),
-      limit: z.number().int().min(1).max(50).optional().describe("How many recent messages to show (default 10)"),
+      full: z.boolean().optional().describe("Use the original recent-history window without compacting. Exact turns and responsePreferences retain their own behavior."),
+      limit: z.number().int().min(1).max(50).optional().describe("How many recent messages to show (default 2, or 10 with full=true)"),
     },
     annotations: {
       readOnlyHint: true,
       openWorldHint: true,
     },
   },
-  async ({ threadId, turnId, limit, responsePreferences }) => {
+  async ({ threadId, turnId, limit, full, responsePreferences }) => {
     try {
       if (responsePreferences !== undefined) {
         if (!desktopTasksEnabled) throw invalid("responsePreferences requires Desktop native delivery");
@@ -179,8 +181,10 @@ registerTool(
           return assertResponseResultSize(textResult(JSON.stringify(response, null, 2), response.status === "unavailable"));
         }
         await desktopTasks.inspect(threadId, undefined, { deadline });
-        const response = await desktopTasks.request("read_thread", { threadId, hostId: "local", turnLimit: Math.min(limit ?? 10, 10), includeOutputs: false, maxOutputCharsPerItem: 2000 }, { deadline });
-        return assertResponseResultSize(textResult(JSON.stringify(response, null, 2)));
+        const response = await desktopTasks.request("read_thread", { threadId, hostId: "local", turnLimit: Math.min(limit ?? (full ? 10 : 2), 10), includeOutputs: false, maxOutputCharsPerItem: 2000 }, { deadline });
+        // Enforce the original transport ceiling before any display shortening.
+        const original = assertResponseResultSize(textResult(JSON.stringify(response, null, 2)));
+        return full ? original : assertResponseResultSize(textResult(desktopRead(response, false)));
       }
       await assertThreadAccess(threadId);
       const res = await client.call("thread/read", { threadId, includeTurns: true });
@@ -189,7 +193,7 @@ registerTool(
       const items = (thread.turns ?? []).flatMap((t) => t.items ?? []);
       const msgs = items
         .filter((i) => i?.type === "agentMessage" || i?.type === "userMessage")
-        .slice(-(limit ?? 10))
+        .slice(-(limit ?? (full ? 10 : 2)))
         .map((i) => {
           const body =
             i.type === "userMessage"
@@ -197,10 +201,10 @@ registerTool(
                   .map((c) => (c.type === "text" ? c.text : `<${c.type}>`))
                   .join(" ")
               : (i.text ?? "");
-          return `[${i.type === "userMessage" ? "user" : "codex"}] ${body.trim()}`;
+          return {role: i.type === "userMessage" ? "user" : "codex", text: body.trim()};
         });
       const header = `thread ${threadId}\n  title: ${thread.name ?? "(unnamed)"}\n  cwd: ${thread.cwd ?? "?"}\n  status: ${thread.status?.type ?? "?"}`;
-      return textResult(msgs.length ? `${header}\n\n${msgs.join("\n\n")}` : `${header}\n\n(no messages found)`);
+      return textResult(msgs.length ? `${header}\n\n${recent(msgs, full)}` : `${header}\n\n(no messages found)`);
     } catch (err) {
       return failure(err);
     }

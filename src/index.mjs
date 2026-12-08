@@ -456,6 +456,7 @@ const server = new McpServer(
   { name: "codex-bridge", version: VERSION },
   {
     instructions:
+      "Keep one owner per task. Send the goal, changes, evidence and specific ask. Reuse the verified conversation. Avoid transcript replay and repeated polling. " +
       "Bridge Claude work into Codex. When the user requests a new conversation or has given standing authorization to create one for each independent task, " +
       "use delegate_to_codex or start_codex_thread with the initial prompt and a fresh requestId for each independent task or feature in Desktop mode, even in the same project. " +
       "In legacy app-server mode, use delegate_to_codex with the initial prompt and omit requestId; durable creation deduplication is unavailable there. " +

@@ -153,3 +153,15 @@ The npm version, license, and Libraries.io dependent-repository badges are gener
 Usage reporting is **off by default**. Use `codex-mcp-bridge telemetry status` to inspect it, or `telemetry enable` / `telemetry disable` to change it. Reports include a random installation ID, UTC day, version, and OS; no chats, paths, accounts, or credentials. `DO_NOT_TRACK=1` or `CODEX_BRIDGE_TELEMETRY=0` disables reporting.
 
 [Analytics](https://buidangminh23.github.io/codex-mcp-bridge/) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
+
+### Compact handoffs in this fork
+
+Keep one owner and use the existing verified peer for a bounded question.
+Send the goal, changed files or commit, checks and one specific request.
+Return the result and any blocker once. Check the delivery receipt before retrying.
+
+Both transcript readers default to two messages (two turns on Desktop).
+Standalone Claude task notices become status summaries with result excerpts.
+Long responses are shortened. Pass `full: true` to retrieve the previous
+unabridged window (default ten), or set an explicit limit. This affects reads
+only. Desktop history import is a separate client feature.
