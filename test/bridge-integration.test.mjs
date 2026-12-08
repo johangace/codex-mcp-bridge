@@ -382,7 +382,7 @@ describe("Desktop task MCP integration", () => {
         const stopped = await client.callTool({ name: "stop_codex_app_server", arguments: {} });
         assert.equal(stopped.isError, undefined);
         assert.match(stopped.content[0].text, /left unchanged/);
-        assert.deepEqual(calls, ["list_projects", "list_threads", "read_thread", "read_thread", "read_thread", "navigate_to_codex_page"]);
+        assert.deepEqual(calls, ["list_projects", "list_threads", "read_thread", "read_thread", "navigate_to_codex_page"]);
         assert.equal(server.connections, 0);
       }, async (home) => {
         relay = fixtureRelayServer({ home, socketPath, resolveExecutor: () => ({ threadId: "executor" }), dispatchDesktop: async ({ operation }) => {

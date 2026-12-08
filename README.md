@@ -700,3 +700,15 @@ Conventions, the test gate and the tool-annotation contract are in [CONTRIBUTING
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+### Compact handoffs in this fork
+
+Keep one owner and use the existing verified peer for a bounded question.
+Send the goal, changed files or commit, checks and one specific request.
+Return the result and any blocker once. Check the delivery receipt before retrying.
+
+Both transcript readers default to two messages (two turns on Desktop).
+Standalone Claude task notices become status summaries with result excerpts.
+Long responses are shortened. Pass `full: true` to retrieve the previous
+unabridged window (default ten), or set an explicit limit. This affects reads
+only. Desktop history import is a separate client feature.

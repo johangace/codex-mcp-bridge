@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { recent, desktopRead } from "./compact.mjs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -333,6 +334,7 @@ const server = new McpServer(
   { name: "codex-bridge", version: VERSION },
   {
     instructions:
+      "Keep one owner per task. When collaborating, send only the goal, changes, evidence and specific ask. Reuse the verified conversation. Avoid transcript replay and polling. " +
       "Bridge Claude work into Codex. Prefer an existing task: inspect its exact threadId and project, then use send_to_codex_thread. " +
       "Only use delegate_to_codex or start_codex_thread when the user explicitly requests a new task at the " +
       "requested cwd. With Desktop tasks enabled it assigns the exact saved project and starts visibly in " +
@@ -738,20 +740,22 @@ registerTool(
     description: "Read the recent conversation of a Codex thread without sending anything.",
     inputSchema: {
       threadId: z.string().describe("Codex thread id"),
-      limit: z.number().int().min(1).max(50).optional().describe("How many recent messages to show (default 10)"),
+      full: z.boolean().optional().describe("Unabridged history for the selected window. Default compact. Prefer a short delta over replaying a transcript."),
+      limit: z.number().int().min(1).max(50).optional().describe("How many recent messages to show (default 2, or 10 with full=true)"),
     },
     annotations: {
       readOnlyHint: true,
       openWorldHint: true,
     },
   },
-  async ({ threadId, limit }) => {
+  async ({ threadId, limit, full }) => {
     try {
       if (desktopTasksEnabled) {
         const deadline = desktopOperation.getStore()?.deadline ?? Date.now() + DESKTOP_TOOL_BUDGET_MS;
-        await desktopTasks.inspect(threadId, undefined, { deadline });
-        const response = await desktopTasks.request("read_thread", { threadId, hostId: "local", turnLimit: Math.min(limit ?? 10, 10) }, { deadline });
-        return textResult(JSON.stringify(response, null, 2));
+        const { response } = await desktopTasks.inspect(threadId, undefined, {
+          deadline, turnLimit: Math.min(limit ?? (full ? 10 : 2), 10),
+        });
+        return textResult(desktopRead(response, full));
       }
       await assertThreadAccess(threadId);
       const res = await client.call("thread/read", { threadId, includeTurns: true });
@@ -760,7 +764,7 @@ registerTool(
       const items = (thread.turns ?? []).flatMap((t) => t.items ?? []);
       const msgs = items
         .filter((i) => i?.type === "agentMessage" || i?.type === "userMessage")
-        .slice(-(limit ?? 10))
+        .slice(-(limit ?? (full ? 10 : 2)))
         .map((i) => {
           const body =
             i.type === "userMessage"
@@ -768,10 +772,10 @@ registerTool(
                   .map((c) => (c.type === "text" ? c.text : `<${c.type}>`))
                   .join(" ")
               : (i.text ?? "");
-          return `[${i.type === "userMessage" ? "user" : "codex"}] ${body.trim()}`;
+          return {role: i.type === "userMessage" ? "user" : "codex", text: body.trim()};
         });
       const header = `thread ${threadId}\n  title: ${thread.name ?? "(unnamed)"}\n  cwd: ${thread.cwd ?? "?"}\n  status: ${thread.status?.type ?? "?"}`;
-      return textResult(msgs.length ? `${header}\n\n${msgs.join("\n\n")}` : `${header}\n\n(no messages found)`);
+      return textResult(msgs.length ? `${header}\n\n${recent(msgs, full)}` : `${header}\n\n(no messages found)`);
     } catch (err) {
       return failure(err);
     }

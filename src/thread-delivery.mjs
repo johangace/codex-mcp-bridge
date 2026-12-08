@@ -232,8 +232,8 @@ export class DesktopTaskDelivery {
     });
   }
 
-  async inspect(threadId, cwd, { deadline } = {}) {
-    const response = await this.request("read_thread", { threadId, hostId: "local", turnLimit: 1 }, { deadline });
+  async inspect(threadId, cwd, { deadline, turnLimit = 1 } = {}) {
+    const response = await this.request("read_thread", { threadId, hostId: "local", turnLimit }, { deadline });
     const thread = response?.thread;
     if (thread?.id !== threadId || thread.hostId !== "local" || !thread.cwd) throw new Error("Desktop did not confirm the task's local workspace.");
     this.security.assertThread(threadId, thread.cwd);
@@ -241,7 +241,7 @@ export class DesktopTaskDelivery {
     if (cwd && path.relative(realpathSync.native(cwd), realpathSync.native(thread.cwd))) {
       throw new Error("Native Desktop delivery cannot change an existing task's workspace; create a new task at the requested cwd.");
     }
-    return { thread, latestTurnId: response.turns?.[0]?.id ?? null };
+    return { response, thread, latestTurnId: response.turns?.[0]?.id ?? null };
   }
 
   async send({ threadId, prompt, cwd, model, effort, name, deadline }) {
